@@ -66,7 +66,13 @@ function updateWorldPopulationMap() {
   if (state.countryLayer) state.map.removeLayer(state.countryLayer);
   if (state.populationLayer) state.map.removeLayer(state.populationLayer);
   state.populationLayers = new Map();
-  const areaName = (feature) => `${feature.properties.country || "Populated land"} · ${feature.properties.hex_id}`;
+  const areaName = (feature) => {
+    const { label, country } = feature.properties;
+    const place = typeof label === "string" ? label.trim() : "";
+    return place && place !== "Mapped area"
+      ? `${place} area · ${country || "Populated land"}`
+      : `${country || "Populated land"} area · ${feature.properties.hex_id}`;
+  };
   state.populationLayer = L.geoJSON({ type: "FeatureCollection", features }, {
     style: (feature) => ({ color: "#80909c", weight: state.populationResolution === 3 ? .15 : .4, fillColor: worldPopulationColour(feature.properties.population), fillOpacity: .95 }),
     onEachFeature: (feature, layer) => {
@@ -87,7 +93,7 @@ function updateWorldPopulationMap() {
   $("#place-count").textContent = `${residents(valid.length)} ${populationResolutionLabel().toLowerCase()} areas · WorldPop 2025`;
   const ranked = [...valid].sort((a, b) => b.properties.population - a.properties.population).slice(0, 10);
   const maximum = ranked[0]?.properties.population || 1;
-  $("#place-ranking").innerHTML = ranked.map((feature, index) => `<li class="place-row" style="--bar:${feature.properties.population / maximum * 100}%"><button class="place-jump world-population-jump" data-hex-id="${escapeHtml(feature.properties.hex_id)}"><span class="place-rank">${index + 1}</span><span class="place-name"><strong>${escapeHtml(feature.properties.country || "Populated land")}</strong><small>${escapeHtml(feature.properties.hex_id)} · ${residents(feature.properties.population)} residents</small></span><span class="place-value">${millions(feature.properties.population)}M</span></button></li>`).join("");
+  $("#place-ranking").innerHTML = ranked.map((feature, index) => `<li class="place-row" style="--bar:${feature.properties.population / maximum * 100}%"><button class="place-jump world-population-jump" data-hex-id="${escapeHtml(feature.properties.hex_id)}"><span class="place-rank">${index + 1}</span><span class="place-name"><strong>${escapeHtml(areaName(feature))}</strong><small>${escapeHtml(feature.properties.hex_id)} · ${residents(feature.properties.population)} residents</small></span><span class="place-value">${millions(feature.properties.population)}M</span></button></li>`).join("");
   $$(".world-population-jump").forEach((button) => button.addEventListener("click", () => {
     const layer = state.populationLayers.get(button.dataset.hexId);
     if (layer) { state.map.fitBounds(layer.getBounds(), { padding: [35, 35], maxZoom: 7 }); layer.openPopup(); }
