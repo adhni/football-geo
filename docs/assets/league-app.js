@@ -1,14 +1,64 @@
+// Each area size has its own logarithmic range to reveal local population differences.
+const WORLD_POPULATION_PALETTES = {
+  blue: { label: "Blue", colours: [[247,251,255], [198,219,239], [107,174,214], [33,113,181], [8,48,107]] },
+  green: { label: "Green", colours: [[247,252,245], [199,233,192], [116,196,118], [35,139,69], [0,68,27]] },
+  purple: { label: "Purple", colours: [[252,251,253], [218,218,235], [158,154,200], [106,81,163], [63,0,125]] },
+  grey: { label: "Greyscale", colours: [[250,250,250], [217,217,217], [150,150,150], [82,82,82], [20,20,20]] },
+};
+let worldPopulationPalette = "blue";
+function worldPopulationColours() { return WORLD_POPULATION_PALETTES[worldPopulationPalette].colours; }
+function updateWorldPopulationGradient() {
+  $("#population-scale div").style.background = `linear-gradient(90deg, ${worldPopulationColours().map((colour) => `rgb(${colour.join(",")})`).join(",")})`;
+}
+function syncWorldPopulationPalette() {
+  let control = $("#population-palette-control");
+  if (!control) {
+    const anchor = $(".resolution-control");
+    if (!anchor) return;
+    anchor.insertAdjacentHTML("afterend", `<label id="population-palette-control" class="control-group population-palette-control"><span class="control-label">Colour palette</span><select aria-label="Population colour palette">${Object.entries(WORLD_POPULATION_PALETTES).map(([key, palette]) => `<option value="${key}">${palette.label}</option>`).join("")}</select><small>Light = fewer · Dark = more</small></label>`);
+    control = $("#population-palette-control");
+    control.querySelector("select").value = worldPopulationPalette;
+    control.querySelector("select").addEventListener("change", (event) => {
+      worldPopulationPalette = event.target.value;
+      if (state.mapMode !== "world-population") return;
+      state.populationLayer?.setStyle((feature) => ({ fillColor: worldPopulationColour(feature.properties.population) }));
+      updateWorldPopulationGradient();
+    });
+  }
+  control.hidden = state.mapMode !== "world-population";
+}
+
+function worldPopulationScale() {
+  return {
+    1: { maximum: 400_000_000, knee: 100_000, ticks: [[0, "0"], [1_000_000, "1M"], [10_000_000, "10M"], [100_000_000, "100M"], [400_000_000, "400M"]] },
+    2: { maximum: 200_000_000, knee: 50_000, ticks: [[0, "0"], [500_000, "0.5M"], [5_000_000, "5M"], [50_000_000, "50M"], [200_000_000, "200M"]] },
+    3: { maximum: 50_000_000, knee: 10_000, ticks: [[0, "0"], [100_000, "0.1M"], [1_000_000, "1M"], [10_000_000, "10M"], [50_000_000, "50M"]] },
+  }[state.populationResolution];
+}
+function worldPopulationPosition(population) {
+  const { maximum, knee } = worldPopulationScale();
+  return Math.max(0, Math.min(1, Math.log1p(population / knee) / Math.log1p(maximum / knee)));
+}
+function worldPopulationColour(population) {
+  if (!Number.isFinite(population) || population < 0) return "#64748b";
+  const position = worldPopulationPosition(population) * (worldPopulationColours().length - 1);
+  const lower = Math.min(Math.floor(position), worldPopulationColours().length - 2);
+  const fraction = position - lower;
+  return `rgb(${worldPopulationColours()[lower].map((channel, index) => Math.round(channel + (worldPopulationColours()[lower + 1][index] - channel) * fraction)).join(",")})`;
+}
+
 function populationGeometryKey(resolution) { return state.mapMode === "world-population" ? `world-${resolution}` : resolution; }
 
 function updateWorldPopulationMap() {
   const features = state.populationGeojson.get(populationGeometryKey(state.populationResolution))?.features || [];
   const valid = features.filter((feature) => Number.isFinite(feature.properties.population));
-  const values = valid.map((feature) => feature.properties.population / 1_000_000).sort((a, b) => a - b);
-  const stops = [0, ...[.25, .5, .75, .95].map((q) => values[Math.round((values.length - 1) * q)] || 0)];
-  state.populationRateStops = stops.map((value, index) => ({ value, colour: POPULATION_RATE_COLOURS[index] }));
   const millions = (population) => new Intl.NumberFormat("en", { maximumFractionDigits: 2 }).format(population / 1_000_000);
   const residents = (population) => new Intl.NumberFormat("en").format(population);
-  $$("#population-scale b").forEach((label, index) => { label.textContent = `${millions(stops[index] * 1_000_000)}M${index === 4 ? "+" : ""}`; });
+  const scale = $("#population-scale");
+  updateWorldPopulationGradient();
+  const { ticks } = worldPopulationScale();
+  scale.querySelector("span").style.cssText = "position:relative;display:block;height:16px";
+  scale.querySelector("span").innerHTML = ticks.map(([value, label], index) => `<b style="position:absolute;left:${worldPopulationPosition(value) * 100}%;transform:translateX(${index === 0 ? "0" : index === ticks.length - 1 ? "-100%" : "-50%"})">${label}</b>`).join("");
   usePopulationBasemap(true);
   if (!state.map) initMap();
   if (state.markerLayer) state.map.removeLayer(state.markerLayer);
@@ -16,9 +66,15 @@ function updateWorldPopulationMap() {
   if (state.countryLayer) state.map.removeLayer(state.countryLayer);
   if (state.populationLayer) state.map.removeLayer(state.populationLayer);
   state.populationLayers = new Map();
-  const areaName = (feature) => `${feature.properties.country || "Populated land"} · ${feature.properties.hex_id}`;
+  const areaName = (feature) => {
+    const { label, country } = feature.properties;
+    const place = typeof label === "string" ? label.trim() : "";
+    return place && place !== "Mapped area"
+      ? `${place} area · ${country || "Populated land"}`
+      : `${country || "Populated land"} area · ${feature.properties.hex_id}`;
+  };
   state.populationLayer = L.geoJSON({ type: "FeatureCollection", features }, {
-    style: (feature) => ({ color: "#94c8b4", weight: state.populationResolution === 3 ? .3 : .65, fillColor: populationRateColour(Number.isFinite(feature.properties.population) ? feature.properties.population / 1_000_000 : null), fillOpacity: .82 }),
+    style: (feature) => ({ color: "#80909c", weight: state.populationResolution === 3 ? .15 : .4, fillColor: worldPopulationColour(feature.properties.population), fillOpacity: .95 }),
     onEachFeature: (feature, layer) => {
       const population = feature.properties.population;
       const detail = Number.isFinite(population) ? `${millions(population)} million residents<br>${residents(population)} people` : "Population estimate unavailable";
@@ -30,14 +86,14 @@ function updateWorldPopulationMap() {
   state.map.setView([20, 4], 2);
   $("#map-legend").classList.add("population");
   $("#population-scale").hidden = false;
-  $("#population-scale").setAttribute("aria-label", "Population in millions colour scale");
+  $("#population-scale").setAttribute("aria-label", `${populationResolutionLabel()} population in millions, logarithmic colour scale`);
   $("#legend-prefix").textContent = "Hex colour =";
-  $("#legend-metric").textContent = "residents (millions)";
+  $("#legend-metric").textContent = `residents · ${populationResolutionLabel().toLowerCase()} log scale`;
   $("#ranking-title").textContent = "Most populated areas";
   $("#place-count").textContent = `${residents(valid.length)} ${populationResolutionLabel().toLowerCase()} areas · WorldPop 2025`;
   const ranked = [...valid].sort((a, b) => b.properties.population - a.properties.population).slice(0, 10);
   const maximum = ranked[0]?.properties.population || 1;
-  $("#place-ranking").innerHTML = ranked.map((feature, index) => `<li class="place-row" style="--bar:${feature.properties.population / maximum * 100}%"><button class="place-jump world-population-jump" data-hex-id="${escapeHtml(feature.properties.hex_id)}"><span class="place-rank">${index + 1}</span><span class="place-name"><strong>${escapeHtml(feature.properties.country || "Populated land")}</strong><small>${escapeHtml(feature.properties.hex_id)} · ${residents(feature.properties.population)} residents</small></span><span class="place-value">${millions(feature.properties.population)}M</span></button></li>`).join("");
+  $("#place-ranking").innerHTML = ranked.map((feature, index) => `<li class="place-row" style="--bar:${feature.properties.population / maximum * 100}%"><button class="place-jump world-population-jump" data-hex-id="${escapeHtml(feature.properties.hex_id)}"><span class="place-rank">${index + 1}</span><span class="place-name"><strong>${escapeHtml(areaName(feature))}</strong><small>${escapeHtml(feature.properties.hex_id)} · ${residents(feature.properties.population)} residents</small></span><span class="place-value">${millions(feature.properties.population)}M</span></button></li>`).join("");
   $$(".world-population-jump").forEach((button) => button.addEventListener("click", () => {
     const layer = state.populationLayers.get(button.dataset.hexId);
     if (layer) { state.map.fitBounds(layer.getBounds(), { padding: [35, 35], maxZoom: 7 }); layer.openPopup(); }
@@ -447,6 +503,11 @@ function populationRateColour(rate) {
 }
 
 function updatePopulationRateScale() {
+  const scale = $("#population-scale");
+  scale.querySelector("div").style.background = "";
+  scale.querySelector("span").style.cssText = "";
+  scale.querySelector("span").innerHTML = "<b></b><b></b><b></b><b></b><b></b>";
+  scale.setAttribute("aria-label", `${populationMeasure().label} colour scale`);
   const cells = aggregatePopulationCells(state.payload.records);
   const allRates = cells.filter((cell) => !cell.reference).map((cell) => cell.rate).filter((rate) => rate !== null).sort((a, b) => a - b);
   const reliableRates = cells.filter((cell) => cell.stable).map((cell) => cell.rate).sort((a, b) => a - b);
@@ -765,6 +826,7 @@ function renderRanking(items) {
 }
 
 function updateMap() {
+  syncWorldPopulationPalette();
   const records = filteredRecords();
   const teamRecords = filteredTeamRecords();
   const places = aggregatePlaces(records);
