@@ -1,3 +1,50 @@
+function populationGeometryKey(resolution) { return state.mapMode === "world-population" ? `world-${resolution}` : resolution; }
+
+function updateWorldPopulationMap() {
+  const features = state.populationGeojson.get(populationGeometryKey(state.populationResolution))?.features || [];
+  const valid = features.filter((feature) => Number.isFinite(feature.properties.population));
+  const values = valid.map((feature) => feature.properties.population / 1_000_000).sort((a, b) => a - b);
+  const stops = [0, ...[.25, .5, .75, .95].map((q) => values[Math.round((values.length - 1) * q)] || 0)];
+  state.populationRateStops = stops.map((value, index) => ({ value, colour: POPULATION_RATE_COLOURS[index] }));
+  const millions = (population) => new Intl.NumberFormat("en", { maximumFractionDigits: 2 }).format(population / 1_000_000);
+  const residents = (population) => new Intl.NumberFormat("en").format(population);
+  $$("#population-scale b").forEach((label, index) => { label.textContent = `${millions(stops[index] * 1_000_000)}M${index === 4 ? "+" : ""}`; });
+  usePopulationBasemap(true);
+  if (!state.map) initMap();
+  if (state.markerLayer) state.map.removeLayer(state.markerLayer);
+  if (state.teamMarkerLayer) state.map.removeLayer(state.teamMarkerLayer);
+  if (state.countryLayer) state.map.removeLayer(state.countryLayer);
+  if (state.populationLayer) state.map.removeLayer(state.populationLayer);
+  state.populationLayers = new Map();
+  const areaName = (feature) => `${feature.properties.country || "Populated land"} · ${feature.properties.hex_id}`;
+  state.populationLayer = L.geoJSON({ type: "FeatureCollection", features }, {
+    style: (feature) => ({ color: "#94c8b4", weight: state.populationResolution === 3 ? .3 : .65, fillColor: populationRateColour(Number.isFinite(feature.properties.population) ? feature.properties.population / 1_000_000 : null), fillOpacity: .82 }),
+    onEachFeature: (feature, layer) => {
+      const population = feature.properties.population;
+      const detail = Number.isFinite(population) ? `${millions(population)} million residents<br>${residents(population)} people` : "Population estimate unavailable";
+      layer.bindTooltip(`<strong>${escapeHtml(areaName(feature))}</strong><br>${detail}`, { sticky: true });
+      layer.bindPopup(`<strong>${escapeHtml(areaName(feature))}</strong><p>${detail}</p><small>WorldPop 2025 · 1 km grid · ${populationResolutionLabel()} area</small>`);
+      state.populationLayers.set(feature.properties.hex_id, layer);
+    },
+  }).addTo(state.map);
+  state.map.setView([20, 4], 2);
+  $("#map-legend").classList.add("population");
+  $("#population-scale").hidden = false;
+  $("#population-scale").setAttribute("aria-label", "Population in millions colour scale");
+  $("#legend-prefix").textContent = "Hex colour =";
+  $("#legend-metric").textContent = "residents (millions)";
+  $("#ranking-title").textContent = "Most populated areas";
+  $("#place-count").textContent = `${residents(valid.length)} ${populationResolutionLabel().toLowerCase()} areas · WorldPop 2025`;
+  const ranked = [...valid].sort((a, b) => b.properties.population - a.properties.population).slice(0, 10);
+  const maximum = ranked[0]?.properties.population || 1;
+  $("#place-ranking").innerHTML = ranked.map((feature, index) => `<li class="place-row" style="--bar:${feature.properties.population / maximum * 100}%"><button class="place-jump world-population-jump" data-hex-id="${escapeHtml(feature.properties.hex_id)}"><span class="place-rank">${index + 1}</span><span class="place-name"><strong>${escapeHtml(feature.properties.country || "Populated land")}</strong><small>${escapeHtml(feature.properties.hex_id)} · ${residents(feature.properties.population)} residents</small></span><span class="place-value">${millions(feature.properties.population)}M</span></button></li>`).join("");
+  $$(".world-population-jump").forEach((button) => button.addEventListener("click", () => {
+    const layer = state.populationLayers.get(button.dataset.hexId);
+    if (layer) { state.map.fitBounds(layer.getBounds(), { padding: [35, 35], maxZoom: 7 }); layer.openPopup(); }
+  }));
+  setTimeout(() => state.map.invalidateSize(), 80);
+}
+
 const DATA_URL = "./data/dashboard.json";
 const COUNTRY_GEO_URL = "../data/countries.geojson";
 const POPULATION_GEO_URLS = {
@@ -262,10 +309,11 @@ function metricValue(item) {
 }
 
 function isPopulationMode() {
-  return state.mapMode === "population" || state.mapMode === "population-workload";
+  return ["population", "population-workload", "world-population"].includes(state.mapMode);
 }
 
 function populationMeasure() {
+  if (state.mapMode === "world-population") return { label: "residents (millions)", short: "million residents", workload: false };
   return state.mapMode === "population-workload"
     ? { label: `${EDITION.workloadLabel} per 1M people`, short: `${EDITION.workloadShort} per 1M`, workload: true }
     : { label: `${EDITION.participantLabelPlural} per 1M people`, short: `${EDITION.participantLabelPlural} per 1M`, workload: false };
@@ -338,7 +386,7 @@ function aggregateCountries(records) {
 
 function aggregatePopulationCells(records) {
   const players = new Map(records.filter((row) => row.mapped && (!row.locationType || row.locationType === "birthplace")).map((row) => [row.id, row]));
-  const geojson = state.populationGeojson.get(state.populationResolution);
+  const geojson = state.populationGeojson.get(populationGeometryKey(state.populationResolution));
   return (geojson?.features || []).map((feature) => {
     const selected = (feature.properties.player_ids || []).filter((playerId) => players.has(playerId));
     if (!selected.length && !EDITION.showPopulationReferenceCells) return null;
@@ -370,19 +418,20 @@ function aggregatePopulationCells(records) {
 }
 
 async function loadPopulationGeometry(resolution = state.populationResolution) {
-  if (state.populationGeojson.has(resolution)) return state.populationGeojson.get(resolution);
+  const key = populationGeometryKey(resolution);
+  if (state.populationGeojson.has(key)) return state.populationGeojson.get(key);
   if (state.populationUnavailable.has(resolution)) throw new Error(`Population geometry is unavailable at H3 resolution ${resolution}`);
-  if (!state.populationPromises.has(resolution)) {
-    const promise = fetch(POPULATION_GEO_URLS[resolution])
+  if (!state.populationPromises.has(key)) {
+    const promise = fetch(state.mapMode === "world-population" ? `../data/population_hexes_r${resolution}.geojson` : POPULATION_GEO_URLS[resolution])
       .then((response) => {
         if (!response.ok) throw new Error(`Population geometry request failed (${response.status})`);
         return response.json();
       })
-      .then((geojson) => { state.populationGeojson.set(resolution, geojson); return geojson; })
-      .catch((error) => { state.populationUnavailable.add(resolution); state.populationPromises.delete(resolution); throw error; });
-    state.populationPromises.set(resolution, promise);
+      .then((geojson) => { state.populationGeojson.set(key, geojson); return geojson; })
+      .catch((error) => { state.populationUnavailable.add(resolution); state.populationPromises.delete(key); throw error; });
+    state.populationPromises.set(key, promise);
   }
-  return state.populationPromises.get(resolution);
+  return state.populationPromises.get(key);
 }
 
 function populationRateColour(rate) {
@@ -653,6 +702,7 @@ function showPopulationLoading() {
 }
 
 function renderPopulationMap(records) {
+  if (state.mapMode === "world-population") return updateWorldPopulationMap();
   const measure = populationMeasure();
   usePopulationBasemap(true);
   if (state.map.hasLayer(state.markerLayer)) state.map.removeLayer(state.markerLayer);
@@ -724,7 +774,7 @@ function updateMap() {
     // A previously loaded population layer skips showPopulationLoading(), so
     // restore its controls here as well when returning from another map mode.
     $(".resolution-control").hidden = false;
-    if (!state.populationGeojson.has(state.populationResolution)) { showPopulationLoading(); return; }
+    if (!state.populationGeojson.has(populationGeometryKey(state.populationResolution))) { showPopulationLoading(); return; }
     renderPopulationMap(records);
     $("#map-explorer").classList.add("country-mode");
     $(".metric-control").hidden = true;
@@ -1199,7 +1249,7 @@ function bindEvents() {
     $$("#map-mode button").forEach((item) => { const active = item === button; item.classList.toggle("active", active); item.setAttribute("aria-pressed", String(active)); });
     updateFilterUi();
     updateMap();
-    if (isPopulationMode() && !state.populationGeojson.has(state.populationResolution)) {
+    if (isPopulationMode() && !state.populationGeojson.has(populationGeometryKey(state.populationResolution))) {
       loadPopulationGeometry().then(() => { if (isPopulationMode()) updateMap(); }).catch((error) => {
         console.warn(error);
         state.mapMode = "city";

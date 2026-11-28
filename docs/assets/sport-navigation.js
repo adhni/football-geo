@@ -79,7 +79,7 @@
   function readMapState() {
     const parameters = new URLSearchParams(window.location.search);
     if (parameters.get("compare") !== "1") return null;
-    const mode = ["city", "country", "population", "population-workload"].includes(parameters.get("mode")) ? parameters.get("mode") : "city";
+    const mode = ["city", "country", "population", "population-workload", "world-population"].includes(parameters.get("mode")) ? parameters.get("mode") : "city";
     const measure = parameters.get("measure") === "people" ? "people" : "workload";
     const resolution = [1, 2, 3].includes(Number(parameters.get("resolution"))) ? Number(parameters.get("resolution")) : 3;
     const lat = Number(parameters.get("lat"));
@@ -93,7 +93,7 @@
 
   function comparisonUrl(target, mapState) {
     const url = sportUrl(target);
-    const mode = ["city", "country", "population", "population-workload"].includes(mapState?.mode) ? mapState.mode : "city";
+    const mode = ["city", "country", "population", "population-workload", "world-population"].includes(mapState?.mode) ? mapState.mode : "city";
     url.searchParams.set("compare", "1");
     url.searchParams.set("mode", mode);
     url.searchParams.set("measure", mapState?.measure === "people" ? "people" : "workload");
