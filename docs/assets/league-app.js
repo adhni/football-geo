@@ -1,4 +1,4 @@
-// A shared logarithmic scale keeps population colours comparable across area sizes.
+// Each area size has its own logarithmic range to reveal local population differences.
 const WORLD_POPULATION_PALETTES = {
   blue: { label: "Blue", colours: [[247,251,255], [198,219,239], [107,174,214], [33,113,181], [8,48,107]] },
   green: { label: "Green", colours: [[247,252,245], [199,233,192], [116,196,118], [35,139,69], [0,68,27]] },
@@ -28,8 +28,16 @@ function syncWorldPopulationPalette() {
   control.hidden = state.mapMode !== "world-population";
 }
 
+function worldPopulationScale() {
+  return {
+    1: { maximum: 400_000_000, knee: 100_000, ticks: [[0, "0"], [1_000_000, "1M"], [10_000_000, "10M"], [100_000_000, "100M"], [400_000_000, "400M"]] },
+    2: { maximum: 200_000_000, knee: 50_000, ticks: [[0, "0"], [500_000, "0.5M"], [5_000_000, "5M"], [50_000_000, "50M"], [200_000_000, "200M"]] },
+    3: { maximum: 50_000_000, knee: 10_000, ticks: [[0, "0"], [100_000, "0.1M"], [1_000_000, "1M"], [10_000_000, "10M"], [50_000_000, "50M"]] },
+  }[state.populationResolution];
+}
 function worldPopulationPosition(population) {
-  return Math.max(0, Math.min(1, Math.log1p(population / 100_000) / Math.log1p(500_000_000 / 100_000)));
+  const { maximum, knee } = worldPopulationScale();
+  return Math.max(0, Math.min(1, Math.log1p(population / knee) / Math.log1p(maximum / knee)));
 }
 function worldPopulationColour(population) {
   if (!Number.isFinite(population) || population < 0) return "#64748b";
@@ -48,7 +56,7 @@ function updateWorldPopulationMap() {
   const residents = (population) => new Intl.NumberFormat("en").format(population);
   const scale = $("#population-scale");
   updateWorldPopulationGradient();
-  const ticks = [[0, "0"], [1_000_000, "1M"], [10_000_000, "10M"], [100_000_000, "100M"], [500_000_000, "500M"]];
+  const { ticks } = worldPopulationScale();
   scale.querySelector("span").style.cssText = "position:relative;display:block;height:16px";
   scale.querySelector("span").innerHTML = ticks.map(([value, label], index) => `<b style="position:absolute;left:${worldPopulationPosition(value) * 100}%;transform:translateX(${index === 0 ? "0" : index === ticks.length - 1 ? "-100%" : "-50%"})">${label}</b>`).join("");
   usePopulationBasemap(true);
@@ -72,9 +80,9 @@ function updateWorldPopulationMap() {
   state.map.setView([20, 4], 2);
   $("#map-legend").classList.add("population");
   $("#population-scale").hidden = false;
-  $("#population-scale").setAttribute("aria-label", "Population in millions, logarithmic colour scale");
+  $("#population-scale").setAttribute("aria-label", `${populationResolutionLabel()} population in millions, logarithmic colour scale`);
   $("#legend-prefix").textContent = "Hex colour =";
-  $("#legend-metric").textContent = "residents · logarithmic scale";
+  $("#legend-metric").textContent = `residents · ${populationResolutionLabel().toLowerCase()} log scale`;
   $("#ranking-title").textContent = "Most populated areas";
   $("#place-count").textContent = `${residents(valid.length)} ${populationResolutionLabel().toLowerCase()} areas · WorldPop 2025`;
   const ranked = [...valid].sort((a, b) => b.properties.population - a.properties.population).slice(0, 10);
